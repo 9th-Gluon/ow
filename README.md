@@ -1,3 +1,8 @@
-Wrote this long back and I wanted to refactor before sharing but then I came to hate wayland and never happened to get back to refactoring so I though I'd just leave this herer as it is for now and move on.
+# Wayland bindings for The Odin programming langauge
 
-Hopefully, I'll never have to deal with this again.
+All the bindings are generated from xml files in `protocols/` directory.
+
+The Client side bindings are available in `bindings/client/` directory. 
+Server side bindings are W.I.P ATM.
+
+Both the Client and Server bindings are designed to load `libwayland-client.so` or `libwayland-server.so` respectively at runtime when `init()` is called. No need to `foreign import` the shared object files manually.
