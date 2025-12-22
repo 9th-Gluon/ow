@@ -21,8 +21,8 @@ init_wayland(&wl)
 wl.display->get_registry()
 #+END_SRC
 
-This library was designed to be modular with minimal allocations so when a protocol is needed, the user is expected to create the protocol type with their desired memory allocation strategy and the call appropriate init() upon it. The user can free that allocation later if they wish to.
+This library was designed to be modular with minimal allocations so when a protocol is needed, the user is expected to create the protocol type with their desired memory allocation strategy and the call appropriate init() upon it. The user can free that allocation later at their discretion.
 
-The bindings aim to keep allocations to a minimum while also avoiding global declarations for everything. There is one global ~Client~ struct defined that loads and stores the proxy and utilities functions after loading ~libwayland-client.so~, upon calling ~init()~. It also holds pointers to each protcol that the user will use from then on(this is done to avoid seg-faults that might happen when one protocol calls another protocol), getting assigned when the respective protocol's init is called.
+The bindings aim to avoid too many global declarations for everything. There is one global ~Client~ struct defined that loads and stores the proxy and utilities functions after loading ~libwayland-client.so~, upon calling ~init()~. It also holds a pointer to each protcol that the user will use from then on(this is done to avoid seg-faults that might happen when one protocol calls another protocol), getting assigned when the respective protocol's init is called.
 
 To fetch the interfaces information of a protocol, its appropriate ~init_<protocol_name>()~ needs to be called. This will populate the interfaces of the protocol with necessary information. Only the Wayland protocol interfaces are fetched from the shared object file while all the interface information for all the other protocols is generated from the xml files and loaded when they are initialized.
