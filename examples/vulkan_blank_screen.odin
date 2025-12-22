@@ -2,6 +2,8 @@
 // NOTE: Do not follow any of the below practices. Shader files are the bottom of this file.
 #+private
 #+build linux
+#+vet using-stmt
+#+vet using-param
 package examples
 
 import font "freetype2"
@@ -36,7 +38,8 @@ Quad :: struct {
 
 QUAD_ID :: enum u32 { BACKGROUND, FONT }
 
-MY_APPLICATION :: struct {
+@(private="file")
+my_application :: struct {
 	wl			: client.wayland_protocol,
 	xdg		   : client.xdg_shell_protocol,
 
@@ -61,7 +64,6 @@ MY_APPLICATION :: struct {
 }
 
 RENDERER_CONTEXT :: struct {
-
 	quads_data				: []Quad,
 	quads_mapped_data		: rawptr,
 	storage_buffer			: vk.Buffer,
@@ -88,7 +90,7 @@ RENDERER_CONTEXT :: struct {
 	device					: vk.Device,
 	swapchain				: vk.SwapchainKHR,
 	capabilities			: vk.SurfaceCapabilitiesKHR,
-	// extent				   : vk.Extent2D,
+
 	surface_format			: vk.Format,
 	images_count			: u32,
 	present_mode			: vk.PresentModeKHR,
@@ -129,7 +131,7 @@ main :: proc () {
 
 	// its fine not calling free on "app" since it'll be used as long as the
 	// application's running and leaving the obliteration to the OS
-	app := new(MY_APPLICATION)
+	app := new(my_application)
 
 	// init wayland
 	client.init()
@@ -190,7 +192,7 @@ main :: proc () {
 	outer: for app.running {
 		fds := []linux.Poll_Fd {{linux.Fd(app.wl.display->get_fd()),
 								 {.IN} , {} }}
-		
+
 		app.wl.display->flush()
 
 		for app.wl.display->prepare_read() != 0 {
@@ -213,74 +215,66 @@ main :: proc () {
 	fmt.println("EXITTING")
 }
 
-update_window :: proc (app : ^MY_APPLICATION) {
-		using app.renderer
+update_window :: proc (app : ^my_application) {
+	fn := &app.renderer.fn
+	r := &app.renderer
 
-		fn.WaitForFences(
-			device,
-			1,
-			&in_flight_fence[app.renderer.current_frame],
-			true,
-			max(u64),
-		)
+	fn.WaitForFences(r.device, 1,
+					 &r.in_flight_fence[r.current_frame],
+					 true, max(u64))
 
-		fn.ResetFences(device, 1, &in_flight_fence[current_frame])
+	fn.ResetFences(r.device, 1, &r.in_flight_fence[r.current_frame])
 
-		linux.gettimeofday(&app.tv)
+	linux.gettimeofday(&app.tv)
 
-		time : u32 = u32(app.tv.seconds * 1000 + app.tv.microseconds / 1000)
-		if app.frames == 0 {
-			app.initial_frame_time = time
-			app.benchmark_time = time
+	time : u32 = u32(app.tv.seconds * 1000 + app.tv.microseconds / 1000)
+	if app.frames == 0 {
+		app.initial_frame_time = time
+		app.benchmark_time = time
+	}
+
+	// fmt.println("frames : ", app.frames)
+	if time - app.benchmark_time > (FPS_TIME_INTERVAL * 1000) {
+		// FPS counter only shows up after 'time_interval' seconds.
+		// it is intentional.
+		st := fmt.tprintf("FPS : %d", app.frames)//, app.benchmark_time)
+		font_draw(20, 40, st, app)
+		app.benchmark_time = time
+		app.frames = 0
+	}
+
+	res : vk.Result
+	for {
+		res = fn.AcquireNextImageKHR(r.device, r.swapchain, max(u64),
+									 r.image_available[r.current_frame], {},
+									 &r.image_index)
+		log.info("acquire next image status : ", res)
+		if res == .ERROR_OUT_OF_DATE_KHR {
+			log.warn("resizing")
+			recreate_swapchain(app)
+		} else if res == .SUBOPTIMAL_KHR do break
+		else if res == .ERROR_SURFACE_LOST_KHR {
+			fn.DestroySurfaceKHR(r.instance, r.surface, nil)
+			create_surface(&app.renderer,
+						   cast(^vk.wl_display)app.wl.display.type,
+						   cast(^vk.wl_surface)app.wl.surface.type)
+			recreate_swapchain(app)
 		}
-
-		// fmt.println("frames : ", app.frames)
-		if time - app.benchmark_time > (FPS_TIME_INTERVAL * 1000) {
-			// FPS counter only shows up after 'time_interval' seconds.
-			// it is intentional.
-			st := fmt.tprintf("FPS : %d", app.frames)//, app.benchmark_time)
-			font_draw(20, 40, st, app)
-			app.benchmark_time = time
-			app.frames = 0
+		else if res == .SUCCESS do break
+		else {
+			log.error("Failed to acqurie swapchain image", res)
+			return
 		}
+	}
 
-		res : vk.Result
-		for {
-			res = fn.AcquireNextImageKHR(
-				device,
-				swapchain,
-				max(u64),
-				image_available[current_frame],
-				{},
-					&image_index)
-			log.info("acquire next image status : ", res)
-			if res == .ERROR_OUT_OF_DATE_KHR {
-				log.warn("resizing")
-				recreate_swapchain(app)
-			} else if res == .SUBOPTIMAL_KHR do break
-			else if res == .ERROR_SURFACE_LOST_KHR {
-				fn.DestroySurfaceKHR(instance,
-									 surface, nil)
-				create_surface(&app.renderer,
-							   cast(^vk.wl_display)app.wl.display.type,
-							   cast(^vk.wl_surface)app.wl.surface.type)
-				recreate_swapchain(app)
-			}
-			else if res == .SUCCESS do break
-			else {
-				log.error("Failed to acqurie swapchain image", res)
-				return
-			}
-		}
 
-	
 	app.ellapsed_time = f32(time - u32(app.start_time.seconds * 1000 + app.start_time.microseconds / 1000)) / 1000.0
 	update(app)
-		free_all(context.temp_allocator)
-		app.frames += 1
+	free_all(context.temp_allocator)
+	app.frames += 1
 }
 
-init_vulkan :: proc (app : ^MY_APPLICATION) {
+init_vulkan :: proc (app : ^my_application) {
 
 	// load all needed vulkan procs
 	load_vulkan_functions(&app.renderer.fn)
@@ -340,10 +334,10 @@ init_vulkan :: proc (app : ^MY_APPLICATION) {
 	create_storage_buffer(&app.renderer)
 
 	{
-		using app.renderer
-		bs : vk.DeviceSize = vk.DeviceSize(size_of(Quad) * len(quads_data))
-		fn.MapMemory(device, storage_buffer_memory, 0, bs,
-					 nil, &quads_mapped_data)
+		bs : vk.DeviceSize = vk.DeviceSize(size_of(Quad) * len(app.renderer.quads_data))
+		app.renderer.fn.MapMemory(app.renderer.device,
+								  app.renderer.storage_buffer_memory, 0, bs,
+								  nil, &app.renderer.quads_mapped_data)
 	}
 
 	setup_descriptors(&app.renderer)
@@ -352,16 +346,16 @@ init_vulkan :: proc (app : ^MY_APPLICATION) {
 	create_command_buffer(&app.renderer)
 }
 
-update :: proc(app : ^MY_APPLICATION) {
-	using app.renderer
+update :: proc(app : ^my_application) {
+	fn, r := &app.renderer.fn, &app.renderer
 
 	res : vk.Result
 
-	fn.ResetCommandBuffer(command_buffers[current_frame],{})
+	fn.ResetCommandBuffer(r.command_buffers[r.current_frame],{})
 	record_command_buffers(app)
 
-	wait_semaphore := [1]vk.Semaphore{image_available[current_frame]}
-	signal_semaphore := [1]vk.Semaphore{render_finished[current_frame]}
+	wait_semaphore := [1]vk.Semaphore{r.image_available[r.current_frame]}
+	signal_semaphore := [1]vk.Semaphore{r.render_finished[r.current_frame]}
 
 	wait_stage := [1]vk.PipelineStageFlags{{.COLOR_ATTACHMENT_OUTPUT}}
 
@@ -372,17 +366,17 @@ update :: proc(app : ^MY_APPLICATION) {
 		pWaitSemaphores		 = &wait_semaphore[0],
 		pWaitDstStageMask	 = &wait_stage[0],
 		commandBufferCount	 = 1,
-		pCommandBuffers		 = &command_buffers[current_frame],
+		pCommandBuffers		 = &r.command_buffers[r.current_frame],
 		signalSemaphoreCount = 1,
 		pSignalSemaphores	 = &signal_semaphore[0],
 	}
 	log.info("submitting queue")
-	if res = fn.QueueSubmit(queues[.GRAPHICS],1,&submit_info,
-							in_flight_fence[current_frame]);
+	if res = fn.QueueSubmit(r.queues[.GRAPHICS],1,&submit_info,
+							r.in_flight_fence[r.current_frame]);
 	res != .SUCCESS do log.error("Failed to submit command buffer")
 	else if res == .SUCCESS do log.info("graphics queue submitted")
 
-	swapchains := []vk.SwapchainKHR{swapchain}
+	swapchains := []vk.SwapchainKHR{r.swapchain}
 
 	present_info: vk.PresentInfoKHR = {
 		sType			   = .PRESENT_INFO_KHR,
@@ -391,24 +385,24 @@ update :: proc(app : ^MY_APPLICATION) {
 		pWaitSemaphores	   = &signal_semaphore[0],
 		swapchainCount	   = 1,
 		pSwapchains		   = &swapchains[0],
-		pImageIndices	   = &image_index,
+		pImageIndices	   = &r.image_index,
 		pResults		   = nil,
 	}
 
-	res = fn.QueuePresentKHR(queues[.PRESENT], &present_info)
+	res = fn.QueuePresentKHR(r.queues[.PRESENT], &present_info)
 	if res != .SUCCESS {
 		log.error("Failed to present")
 		return
 	} else do log.info("present queue submitted")
 
-	current_frame = (current_frame + 1) % MAX_FRAMES_IN_FLIGHT
+	r.current_frame = (r.current_frame + 1) % MAX_FRAMES_IN_FLIGHT
 
 	if res == .ERROR_OUT_OF_DATE_KHR {
 		recreate_swapchain(app)
 	} else if res == .SUBOPTIMAL_KHR {
 		surface_capabalities : vk.SurfaceCapabilitiesKHR
-		if err := fn.
-			GetPhysicalDeviceSurfaceCapabilitiesKHR(gpu, surface, &surface_capabalities);
+		if err := fn.GetPhysicalDeviceSurfaceCapabilitiesKHR(r.gpu, r.surface,
+															 &surface_capabalities);
 		err == .SUCCESS {
 			if surface_capabalities.currentExtent.width != app.width ||
 				surface_capabalities.currentExtent.height != app.height {
@@ -416,7 +410,7 @@ update :: proc(app : ^MY_APPLICATION) {
 				}
 		} else do log.error("Failed to get surface capabilities")
 	} else if res == .ERROR_SURFACE_LOST_KHR {
-		fn.DestroySurfaceKHR(instance, surface, nil)
+		fn.DestroySurfaceKHR(r.instance, r.surface, nil)
 		create_surface(&app.renderer,
 					   cast(^vk.wl_display)app.wl.display.type,
 					   cast(^vk.wl_surface)app.wl.surface.type)
@@ -427,8 +421,8 @@ update :: proc(app : ^MY_APPLICATION) {
 	// fn.DeviceWaitIdle(device)
 }
 
-recreate_swapchain :: proc(app : ^MY_APPLICATION) {
-	using app.renderer
+recreate_swapchain :: proc(app : ^my_application) {
+	r := &app.renderer
 
 	log.info("resize starting")
 
@@ -437,7 +431,7 @@ recreate_swapchain :: proc(app : ^MY_APPLICATION) {
 	// else do log.info("Waiting for device")
 
 	destroy_frame_buffer_and_images(&app.renderer)
-	
+
 	create_swapchain(app)
 	create_image_views(&app.renderer)
 	create_frame_buffers(&app.renderer, app.width, app.height)
@@ -446,51 +440,62 @@ recreate_swapchain :: proc(app : ^MY_APPLICATION) {
 }
 
 destroy_frame_buffer_and_images :: proc (renderer : ^RENDERER_CONTEXT) {
-	using renderer
-	fn.DeviceWaitIdle(device)
-	
-	for frame_buffer, i in &frame_buffers {
-		log.info("Destroying frame buffer", i, "of", images_count)
-		fn.DestroyFramebuffer(device, frame_buffer, nil)
+
+	renderer.fn.DeviceWaitIdle(renderer.device)
+
+	for frame_buffer, i in &renderer.frame_buffers {
+		log.info("Destroying frame buffer", i, "of", renderer.images_count)
+		renderer.fn.DestroyFramebuffer(renderer.device, frame_buffer, nil)
 	}
 
-	for image_view, i in &image_views {
-		log.info("Destroying frame buffer", i, "of", images_count)
-		fn.DestroyImageView(device, image_view, nil)
+	for image_view, i in &renderer.image_views {
+		log.info("Destroying frame buffer", i, "of", renderer.images_count)
+		renderer.fn.DestroyImageView(renderer.device, image_view, nil)
 	}
 }
 
 destroy_vulkan :: proc (renderer : ^RENDERER_CONTEXT) {
-	using renderer
+
 	destroy_frame_buffer_and_images(renderer)
 
-	for fence in in_flight_fence do fn.DestroyFence(device, fence, nil)
-	for ia in image_available do fn.DestroySemaphore(device, ia, nil)
-	for rf in render_finished do fn.DestroySemaphore(device, rf, nil)
-
-	if command_pool != 0 {
-		if command_buffers[0] != nil {
-			fn.FreeCommandBuffers(device, command_pool, MAX_FRAMES_IN_FLIGHT, &command_buffers[0])
-		}
-		fn.DestroyCommandPool(device, command_pool, nil)
+	for fence in renderer.in_flight_fence {
+		renderer.fn.DestroyFence(renderer.device, fence, nil)
+	}
+	for ia in renderer.image_available {
+		renderer.fn.DestroySemaphore(renderer.device, ia, nil)
+	}
+	for rf in renderer.render_finished {
+		renderer.fn.DestroySemaphore(renderer.device, rf, nil)
 	}
 
-	fn.DestroyRenderPass(device, render_pass, nil)
+	if renderer.command_pool != 0 {
+		if renderer.command_buffers[0] != nil {
+			renderer.fn.FreeCommandBuffers(renderer.device,
+										   renderer.command_pool,
+										   MAX_FRAMES_IN_FLIGHT,
+										   &renderer.command_buffers[0])
+		}
+		renderer.fn.DestroyCommandPool(renderer.device, renderer.command_pool, nil)
+	}
 
-	fn.DestroyPipelineLayout(device, pipeline_layout, nil)
-	fn.DestroyPipeline(device, graphics_pipeline, nil)
+	renderer.fn.DestroyRenderPass(renderer.device, renderer.render_pass, nil)
 
-	if swapchain != 0 do fn.DestroySwapchainKHR(device, swapchain, nil)
-	if surface != 0 do fn.DestroySurfaceKHR(instance, surface, nil)
+	renderer.fn.DestroyPipelineLayout(renderer.device, renderer.pipeline_layout, nil)
+	renderer.fn.DestroyPipeline(renderer.device, renderer.graphics_pipeline, nil)
 
-	fn.DestroyDevice(device, nil)
-	fn.DestroyInstance(instance, nil)
+	if renderer.swapchain != 0 {
+		renderer.fn.DestroySwapchainKHR(renderer.device, renderer.swapchain, nil)
+	}
+	if renderer.surface != 0 {
+		renderer.fn.DestroySurfaceKHR(renderer.instance, renderer.surface, nil)
+	}
 
-
+	renderer.fn.DestroyDevice(renderer.device, nil)
+	renderer.fn.DestroyInstance(renderer.instance, nil)
 }
 
-record_command_buffers :: proc(app : ^MY_APPLICATION){
-	using app.renderer
+record_command_buffers :: proc(app : ^my_application){
+	fn, r := &app.renderer.fn, &app.renderer
 	cb_begin: vk.CommandBufferBeginInfo = {
 		sType			 = .COMMAND_BUFFER_BEGIN_INFO,
 		pNext			 = nil,
@@ -504,84 +509,68 @@ record_command_buffers :: proc(app : ^MY_APPLICATION){
 	render_pass_begin: vk.RenderPassBeginInfo = {
 		sType = .RENDER_PASS_BEGIN_INFO,
 		pNext = nil,
-		renderPass = render_pass,
-		framebuffer = frame_buffers[image_index],
+		renderPass = r.render_pass,
+		framebuffer = r.frame_buffers[r.image_index],
 		renderArea = {{0, 0}, {app.width, app.height}},
 		clearValueCount = 1,
 		pClearValues = &clear_color,
 	}
 
-	if res := fn.BeginCommandBuffer(
-		command_buffers[current_frame],
-			&cb_begin,
-	); res != .SUCCESS {
-		log.error("Failed to begin command buffer recording")
-	}
+	if res := fn.BeginCommandBuffer(r.command_buffers[r.current_frame],
+									&cb_begin);
+	res != .SUCCESS do log.error("Failed to begin command buffer recording")
 
-	fn.CmdBeginRenderPass(
-		command_buffers[current_frame],
-			&render_pass_begin,
-			.INLINE,
-	)
+	fn.CmdBeginRenderPass(r.command_buffers[r.current_frame],
+						  &render_pass_begin,
+						  .INLINE)
 
 	// fn.CmdClearColorImage(command_buffers[current_frame],)
-	quads_data[0].width = app.width
-	quads_data[0].height = app.height
+	r.quads_data[0].width = app.width
+	r.quads_data[0].height = app.height
 
-	mem.copy(quads_mapped_data,&quads_data[0], size_of(Quad) * len(quads_data))
+	mem.copy(r.quads_mapped_data,&r.quads_data[0], size_of(Quad) * len(r.quads_data))
 
-	fn.CmdBindPipeline(
-		command_buffers[current_frame],
-			.GRAPHICS,
-		graphics_pipeline,
-	)
+	fn.CmdBindPipeline(r.command_buffers[r.current_frame], .GRAPHICS,
+					   r.graphics_pipeline)
 
 	pc := PUSH_CONSTANTS{ app.width, app.height, app.ellapsed_time }
 
-	fn.CmdPushConstants(command_buffers[current_frame],pipeline_layout,
+	fn.CmdPushConstants(r.command_buffers[r.current_frame], r.pipeline_layout,
 						{.VERTEX},0, size_of(PUSH_CONSTANTS), &pc)
 
-	fn.CmdBindDescriptorSets(command_buffers[current_frame], .GRAPHICS,
-							 pipeline_layout, 0, 1,	 &descriptor_sets[current_frame],
+	fn.CmdBindDescriptorSets(r.command_buffers[r.current_frame], .GRAPHICS,
+							 r.pipeline_layout, 0, 1, &r.descriptor_sets[r.current_frame],
 							 0, nil)
-	viewport: vk.Viewport = {
-		0.0, 0.0, f32(app.width),
-		f32(app.height), 0.0, 1.0 }
+	viewport: vk.Viewport = { 0.0, 0.0, f32(app.width), f32(app.height), 0.0, 1.0 }
 
-	scissor: vk.Rect2D = {
-		{0, 0}, {app.width, app.height},
-	}
+	scissor: vk.Rect2D = {{0, 0}, {app.width, app.height} }
 
-	fn.CmdSetViewport(
-		command_buffers[current_frame],
-		0, 1, &viewport)
+	fn.CmdSetViewport(r.command_buffers[r.current_frame], 0, 1, &viewport)
 
-	fn.CmdSetScissor(
-		command_buffers[current_frame],0,1,
-			&scissor)
+	fn.CmdSetScissor(r.command_buffers[r.current_frame],0,1, &scissor)
 
-	fn.CmdBindIndexBuffer(command_buffers[current_frame], index_buffer,
+	fn.CmdBindIndexBuffer(r.command_buffers[r.current_frame], r.index_buffer,
 						  0, .UINT16)
 
-	fn.CmdDrawIndexed(command_buffers[current_frame], 6,
-					  u32(len(quads_data)),0,0,0)
+	fn.CmdDrawIndexed(r.command_buffers[r.current_frame], 6,
+					  u32(len(r.quads_data)),0,0,0)
 
-	fn.CmdEndRenderPass(command_buffers[current_frame])
-	if res := fn.EndCommandBuffer(command_buffers[current_frame]);
+	fn.CmdEndRenderPass(r.command_buffers[r.current_frame])
+	if res := fn.EndCommandBuffer(r.command_buffers[r.current_frame]);
 	res != .SUCCESS do log.error("Failed to end command buffer", res)
 }
 
-write_descriptor_sets :: proc (using renderer : ^RENDERER_CONTEXT) {
+write_descriptor_sets :: proc (renderer : ^RENDERER_CONTEXT) {
 	for i in 0..<MAX_FRAMES_IN_FLIGHT {
 		storage_buffer_info := vk.DescriptorBufferInfo {
-			buffer = storage_buffer,
+			buffer = renderer.storage_buffer,
 			offset = 0,
 			range  = vk.DeviceSize(vk.WHOLE_SIZE),
 		}
 
 		image_info := vk.DescriptorImageInfo {
-			sampler		= atlas_sampler,
-			imageView	= atlas_image_view,
+			sampler		= renderer.atlas_sampler,
+			imageView	= renderer.atlas_image_view,
 			imageLayout = .SHADER_READ_ONLY_OPTIMAL,
 		}
 
@@ -589,7 +578,7 @@ write_descriptor_sets :: proc (using renderer : ^RENDERER_CONTEXT) {
 			{
 				sType			 = .WRITE_DESCRIPTOR_SET,
 				pNext			 = nil,
-				dstSet			 = descriptor_sets[i],
+				dstSet			 = renderer.descriptor_sets[i],
 				dstBinding		 = 0,
 				dstArrayElement	 = 0,
 				descriptorCount	 = 1,
@@ -601,7 +590,7 @@ write_descriptor_sets :: proc (using renderer : ^RENDERER_CONTEXT) {
 			{
 				sType			 = .WRITE_DESCRIPTOR_SET,
 				pNext			 = nil,
-				dstSet			 = descriptor_sets[i],
+				dstSet			 = renderer.descriptor_sets[i],
 				dstBinding		 = 1,
 				dstArrayElement	 = 0,
 				descriptorCount	 = 1,
@@ -612,13 +601,13 @@ write_descriptor_sets :: proc (using renderer : ^RENDERER_CONTEXT) {
 			},
 		}
 
-		fn.UpdateDescriptorSets(device, u32(len(descriptor_writes)),
-								&descriptor_writes[0], 0, nil)
+		renderer.fn.UpdateDescriptorSets(renderer.device, u32(len(descriptor_writes)),
+										 &descriptor_writes[0], 0, nil)
 	}
 }
 
-setup_descriptors :: proc (using renderer : ^RENDERER_CONTEXT) {
-	pool_sizes = {
+setup_descriptors :: proc (renderer : ^RENDERER_CONTEXT) {
+	renderer.pool_sizes = {
 		{ .STORAGE_BUFFER, MAX_FRAMES_IN_FLIGHT},
 		{ .COMBINED_IMAGE_SAMPLER, MAX_FRAMES_IN_FLIGHT},
 	}
@@ -628,45 +617,49 @@ setup_descriptors :: proc (using renderer : ^RENDERER_CONTEXT) {
 		pNext		  = nil,
 		flags		  = nil,
 		maxSets		  = MAX_FRAMES_IN_FLIGHT,
-		poolSizeCount = u32(len(pool_sizes)),
-		pPoolSizes	  = &pool_sizes[0],
+		poolSizeCount = u32(len(renderer.pool_sizes)),
+		pPoolSizes	  = &renderer.pool_sizes[0],
 	}
 
-	if res:=fn.CreateDescriptorPool(device, &create_info, nil, &descriptor_pool);
+	if res:= renderer.fn.CreateDescriptorPool(renderer.device,
+											  &create_info, nil,
+											  &renderer.descriptor_pool);
 	res !=.SUCCESS do log.error("Failed to create descriptor pool")
 	else do log.info("Successfully created descriptor pool")
 
 	layouts : [MAX_FRAMES_IN_FLIGHT]vk.DescriptorSetLayout
-	for &l in layouts do l = descriptor_set_layout
+	for &l in layouts do l = renderer.descriptor_set_layout
 
 	alloc_info := vk.DescriptorSetAllocateInfo {
 		sType			   = .DESCRIPTOR_SET_ALLOCATE_INFO,
 		pNext			   = nil,
-		descriptorPool	   = descriptor_pool,
+		descriptorPool	   = renderer.descriptor_pool,
 		descriptorSetCount = u32(len(layouts)),
 		pSetLayouts		   = &layouts[0],
 	}
 
-	if res:=fn.AllocateDescriptorSets(device, &alloc_info, &descriptor_sets[0]);
+	if res:= renderer.fn.AllocateDescriptorSets(renderer.device, &alloc_info,
+												&renderer.descriptor_sets[0]);
 	res != .SUCCESS do log.error("Failed to allocate descriptor sets!")
 	else do log.info("Allocated descriptor sets")
 }
 
-create_command_buffer :: proc (using renderer : ^RENDERER_CONTEXT) {
+create_command_buffer :: proc (renderer : ^RENDERER_CONTEXT) {
 	alloc_info : vk.CommandBufferAllocateInfo = {
 		sType = .COMMAND_BUFFER_ALLOCATE_INFO,
 		pNext = nil,
-		commandPool = command_pool,
+		commandPool = renderer.command_pool,
 		level = .PRIMARY,
 		commandBufferCount = MAX_FRAMES_IN_FLIGHT,
 	}
 
-	if err := fn.AllocateCommandBuffers(device, &alloc_info, &command_buffers[0]);
+	if err := renderer.fn.AllocateCommandBuffers(renderer.device, &alloc_info,
+												 &renderer.command_buffers[0]);
 	err != .SUCCESS do log.error("Failed to allocate command buffers")
 	else do log.info("Allocated command buffers")
 }
 
-create_atlas_sampler :: proc (using renderer : ^RENDERER_CONTEXT) {
+create_atlas_sampler :: proc (renderer : ^RENDERER_CONTEXT) {
 	sampler_info := vk.SamplerCreateInfo {
 		sType					= .SAMPLER_CREATE_INFO,
 		pNext					= nil,
@@ -679,7 +672,7 @@ create_atlas_sampler :: proc (using renderer : ^RENDERER_CONTEXT) {
 		addressModeW			= .REPEAT,
 		mipLodBias				= 0.0,
 		anisotropyEnable		= true,
-		maxAnisotropy			= gpu_properties.limits.maxSamplerAnisotropy,
+		maxAnisotropy			= renderer.gpu_properties.limits.maxSamplerAnisotropy,
 		compareEnable			= false,
 		compareOp				= .ALWAYS,
 		minLod					= 0.0,
@@ -688,47 +681,50 @@ create_atlas_sampler :: proc (using renderer : ^RENDERER_CONTEXT) {
 		unnormalizedCoordinates = false,
 	}
 
-	if res := fn.CreateSampler(device, &sampler_info, nil, &atlas_sampler);
+	if res := renderer.fn.CreateSampler(renderer.device, &sampler_info, nil,
+										&renderer.atlas_sampler);
 	res != .SUCCESS do log.error("Failed to create atlas texture sampler!")
 }
 
-create_atlas_image_view :: proc (using renderer : ^RENDERER_CONTEXT) {
-	atlas_image_view = create_image_view(atlas_image, .R8G8B8A8_SRGB , renderer)
+create_atlas_image_view :: proc (renderer : ^RENDERER_CONTEXT) {
+	renderer.atlas_image_view = create_image_view(renderer.atlas_image,
+												  .R8G8B8A8_SRGB , renderer)
 }
 
-create_atlas_image :: proc (using renderer : ^RENDERER_CONTEXT) {
+create_atlas_image :: proc (renderer : ^RENDERER_CONTEXT) {
 
-	buffer_size := vk.DeviceSize(font.atlas.size)
+	buffer_size := vk.DeviceSize(renderer.font.atlas.size)
 	staging_buffer : vk.Buffer
 	staging_buffer_memory : vk.DeviceMemory
 	create_buffer(buffer_size, {.TRANSFER_SRC}, {.HOST_VISIBLE , .HOST_COHERENT},
 				  &staging_buffer, &staging_buffer_memory, renderer)
 
 	data : rawptr
-	fn.MapMemory(device, staging_buffer_memory, 0, buffer_size, {}, &data)
-	mem.copy(data, &font.atlas.data[0] , int(buffer_size))
-	fn.UnmapMemory(device, staging_buffer_memory)
+	renderer.fn.MapMemory(renderer.device, staging_buffer_memory,
+						  0, buffer_size, {}, &data)
+	mem.copy(data, &renderer.font.atlas.data[0] , int(buffer_size))
+	renderer.fn.UnmapMemory(renderer.device, staging_buffer_memory)
 
-	create_image(font.atlas.width, font.atlas.height, .R8G8B8A8_SRGB,
+	create_image(renderer.font.atlas.width, renderer.font.atlas.height, .R8G8B8A8_SRGB,
 				 .OPTIMAL, {.TRANSFER_DST, .SAMPLED}, {.DEVICE_LOCAL},
-				 &atlas_image, &atlas_image_memory, renderer)
+				 &renderer.atlas_image, &renderer.atlas_image_memory, renderer)
 
-	transition_image_layout(atlas_image, .R8G8B8A8_SRGB, .UNDEFINED,
+	transition_image_layout(renderer.atlas_image, .R8G8B8A8_SRGB, .UNDEFINED,
 							.TRANSFER_DST_OPTIMAL, renderer)
-	copy_buffer_to_image(staging_buffer, atlas_image, font.atlas.width,
-						 font.atlas.height, renderer)
+	copy_buffer_to_image(staging_buffer, renderer.atlas_image, renderer.font.atlas.width,
+						 renderer.font.atlas.height, renderer)
 
-	transition_image_layout(atlas_image, .R8G8B8A8_SRGB, .TRANSFER_DST_OPTIMAL,
+	transition_image_layout(renderer.atlas_image, .R8G8B8A8_SRGB, .TRANSFER_DST_OPTIMAL,
 							.SHADER_READ_ONLY_OPTIMAL, renderer)
 
-	fn.DestroyBuffer(device, staging_buffer, nil)
-	fn.FreeMemory(device, staging_buffer_memory, nil)
+	renderer.fn.DestroyBuffer(renderer.device, staging_buffer, nil)
+	renderer.fn.FreeMemory(renderer.device, staging_buffer_memory, nil)
 }
 
 create_image :: proc(width, height : u32, format : vk.Format, tiling : vk.ImageTiling,
 					 usage : vk.ImageUsageFlags, properties : vk.MemoryPropertyFlags,
 					 image : ^vk.Image, image_memory : ^vk.DeviceMemory,
-					 using renderer : ^RENDERER_CONTEXT){
+					 renderer : ^RENDERER_CONTEXT){
 
 	image_info := vk.ImageCreateInfo {
 		sType				  = .IMAGE_CREATE_INFO,
@@ -748,11 +744,11 @@ create_image :: proc(width, height : u32, format : vk.Format, tiling : vk.ImageT
 		initialLayout		  = .UNDEFINED,
 	}
 
-	if res:=fn.CreateImage(device, &image_info, nil, image);
+	if res:= renderer.fn.CreateImage(renderer.device, &image_info, nil, image);
 	res != .SUCCESS do log.error("Failed to create image for font atlas!!")
 
 	mem_requirements : vk.MemoryRequirements
-	fn.GetImageMemoryRequirements(device, image^, &mem_requirements)
+	renderer.fn.GetImageMemoryRequirements(renderer.device, image^, &mem_requirements)
 
 	alloc_info := vk.MemoryAllocateInfo {
 		sType			= .MEMORY_ALLOCATE_INFO,
@@ -762,13 +758,13 @@ create_image :: proc(width, height : u32, format : vk.Format, tiling : vk.ImageT
 										   {.DEVICE_LOCAL}, renderer),
 	}
 
-	if res:=fn.AllocateMemory(device, &alloc_info, nil, image_memory);
+	if res:= renderer.fn.AllocateMemory(renderer.device, &alloc_info, nil, image_memory);
 	res !=.SUCCESS do log.error("Failed to allocate memory for font atlas image!")
 
-	fn.BindImageMemory(device, image^, image_memory^, 0)
+	renderer.fn.BindImageMemory(renderer.device, image^, image_memory^, 0)
 }
 
-create_index_buffer :: proc (using renderer : ^RENDERER_CONTEXT) {
+create_index_buffer :: proc (renderer : ^RENDERER_CONTEXT) {
 	buffer_size : vk.DeviceSize = size_of(Indices[0]) * len(Indices)
 
 	// create staging buffer
@@ -778,23 +774,24 @@ create_index_buffer :: proc (using renderer : ^RENDERER_CONTEXT) {
 				  &staging_buffer, &staging_buffer_memory, renderer)
 
 	data : rawptr
-	fn.MapMemory(device, staging_buffer_memory, 0, buffer_size, {}, &data)
+	renderer.fn.MapMemory(renderer.device, staging_buffer_memory, 0, buffer_size, {}, &data)
 	mem.copy(data, &Indices[0], int(buffer_size))
-	fn.UnmapMemory(device, staging_buffer_memory)
+	renderer.fn.UnmapMemory(renderer.device, staging_buffer_memory)
 
 	// index buffer creation
 	create_buffer(buffer_size, { .TRANSFER_DST, .INDEX_BUFFER }, {.DEVICE_LOCAL},
-				  &index_buffer, &index_buffer_memory, renderer)
+				  &renderer.index_buffer, &renderer.index_buffer_memory, renderer)
 
-	copy_buffer(staging_buffer, index_buffer, buffer_size, renderer)
+	copy_buffer(staging_buffer, renderer.index_buffer,
+				buffer_size, renderer)
 
-	fn.DestroyBuffer(device, staging_buffer, nil)
-	fn.FreeMemory(device, staging_buffer_memory, nil)
+	renderer.fn.DestroyBuffer(renderer.device, staging_buffer, nil)
+	renderer.fn.FreeMemory(renderer.device, staging_buffer_memory, nil)
 }
 
-create_storage_buffer :: proc(using renderer : ^RENDERER_CONTEXT) {
+create_storage_buffer :: proc(renderer : ^RENDERER_CONTEXT) {
 
-	buffer_size := vk.DeviceSize(size_of(Quad) * len(quads_data))
+	buffer_size := vk.DeviceSize(size_of(Quad) * len(renderer.quads_data))
 
 	// create staging buffer
 	staging_buffer : vk.Buffer
@@ -804,24 +801,24 @@ create_storage_buffer :: proc(using renderer : ^RENDERER_CONTEXT) {
 				  &staging_buffer, &staging_buffer_memory, renderer)
 
 	data : rawptr
-	fn.MapMemory(device, staging_buffer_memory, 0, buffer_size, {}, &data)
-	mem.copy(data, &quads_data[0], int(buffer_size))
-	fn.UnmapMemory(device, staging_buffer_memory)
+	renderer.fn.MapMemory(renderer.device, staging_buffer_memory, 0, buffer_size, {}, &data)
+	mem.copy(data, &renderer.quads_data[0], int(buffer_size))
+	renderer.fn.UnmapMemory(renderer.device, staging_buffer_memory)
 
 	// storage buffer creation
 	create_buffer(buffer_size, { .TRANSFER_DST, .STORAGE_BUFFER }, {.DEVICE_LOCAL},
-				  &storage_buffer, &storage_buffer_memory, renderer)
+				  &renderer.storage_buffer, &renderer.storage_buffer_memory, renderer)
 
-	copy_buffer(staging_buffer, storage_buffer, buffer_size, renderer)
+	copy_buffer(staging_buffer, renderer.storage_buffer, buffer_size, renderer)
 
-	fn.DestroyBuffer(device, staging_buffer, nil)
-	fn.FreeMemory(device, staging_buffer_memory, nil)
+	renderer.fn.DestroyBuffer(renderer.device, staging_buffer, nil)
+	renderer.fn.FreeMemory(renderer.device, staging_buffer_memory, nil)
 }
 
 transition_image_layout :: proc (image : vk.Image, format : vk.Format,
 								 old_layout : vk.ImageLayout,
 								 new_layout : vk.ImageLayout,
-								 using renderer : ^RENDERER_CONTEXT){
+								 renderer : ^RENDERER_CONTEXT){
 
 	cb := begin_single_time_commands(renderer)
 
@@ -855,15 +852,15 @@ transition_image_layout :: proc (image : vk.Image, format : vk.Format,
 			destination_stage = {.FRAGMENT_SHADER}
 		} else do log.error("Unsupported layout transition!")
 
-	fn.CmdPipelineBarrier(cb, source_stage,
-						  destination_stage,
-						  {}, 0, nil, 0, nil, 1, &barrier)
+	renderer.fn.CmdPipelineBarrier(cb, source_stage,
+								   destination_stage,
+								   {}, 0, nil, 0, nil, 1, &barrier)
 
 	end_single_time_commands(&cb, renderer)
 }
 
 copy_buffer_to_image :: proc(buffer : vk.Buffer, image : vk.Image,
-							 width, height : u32, using renderer : ^RENDERER_CONTEXT)
+							 width, height : u32, renderer : ^RENDERER_CONTEXT)
 {
 	cb := begin_single_time_commands(renderer)
 
@@ -876,14 +873,14 @@ copy_buffer_to_image :: proc(buffer : vk.Buffer, image : vk.Image,
 		imageExtent		  = {width, height, 1},
 	}
 
-	fn.CmdCopyBufferToImage(cb, buffer, image,
-							.TRANSFER_DST_OPTIMAL, 1, &region)
+	renderer.fn.CmdCopyBufferToImage(cb, buffer, image,
+									 .TRANSFER_DST_OPTIMAL, 1, &region)
 
 	end_single_time_commands(&cb, renderer)
 }
 
 copy_buffer :: proc (src_buffer : vk.Buffer, dst_buffer : vk.Buffer,
-					 size : vk.DeviceSize, using renderer : ^RENDERER_CONTEXT) {
+					 size : vk.DeviceSize, renderer : ^RENDERER_CONTEXT) {
 
 	cb := begin_single_time_commands(renderer)
 
@@ -893,22 +890,22 @@ copy_buffer :: proc (src_buffer : vk.Buffer, dst_buffer : vk.Buffer,
 		size	  = size,
 	}
 
-	fn.CmdCopyBuffer(cb, src_buffer, dst_buffer, 1, &copy_region)
+	renderer.fn.CmdCopyBuffer(cb, src_buffer, dst_buffer, 1, &copy_region)
 
 	end_single_time_commands(&cb, renderer)
 }
 
-begin_single_time_commands :: proc(using renderer : ^RENDERER_CONTEXT) -> vk.CommandBuffer {
+begin_single_time_commands :: proc(renderer : ^RENDERER_CONTEXT) -> vk.CommandBuffer {
 	alloc_info := vk.CommandBufferAllocateInfo {
 		sType			   = .COMMAND_BUFFER_ALLOCATE_INFO,
 		pNext			   = nil,
-		commandPool		   = command_pool,
+		commandPool		   = renderer.command_pool,
 		level			   = .PRIMARY,
 		commandBufferCount = 1,
 	}
 
 	cb : vk.CommandBuffer
-	fn.AllocateCommandBuffers(device, &alloc_info, &cb)
+	renderer.fn.AllocateCommandBuffers(renderer.device, &alloc_info, &cb)
 
 	begin_info := vk.CommandBufferBeginInfo {
 		sType			 = .COMMAND_BUFFER_BEGIN_INFO,
@@ -917,14 +914,14 @@ begin_single_time_commands :: proc(using renderer : ^RENDERER_CONTEXT) -> vk.Com
 		pInheritanceInfo = nil,
 	}
 
-	fn.BeginCommandBuffer(cb, &begin_info)
+	renderer.fn.BeginCommandBuffer(cb, &begin_info)
 
 	return cb
 }
 
-end_single_time_commands :: proc (cb : ^vk.CommandBuffer, using renderer : ^RENDERER_CONTEXT) {
+end_single_time_commands :: proc (cb : ^vk.CommandBuffer, renderer : ^RENDERER_CONTEXT) {
 
-	fn.EndCommandBuffer(cb^)
+	renderer.fn.EndCommandBuffer(cb^)
 
 	submit_info := vk.SubmitInfo {
 		sType			   = .SUBMIT_INFO,
@@ -932,16 +929,16 @@ end_single_time_commands :: proc (cb : ^vk.CommandBuffer, using renderer : ^REND
 		pCommandBuffers	   = cb,
 	}
 
-	fn.QueueSubmit(queues[.GRAPHICS], 1, &submit_info, {})
-	fn.QueueWaitIdle(queues[.GRAPHICS])
+	renderer.fn.QueueSubmit(renderer.queues[.GRAPHICS], 1, &submit_info, {})
+	renderer.fn.QueueWaitIdle(renderer.queues[.GRAPHICS])
 
-	fn.FreeCommandBuffers(device, command_pool, 1, cb)
+	renderer.fn.FreeCommandBuffers(renderer.device, renderer.command_pool, 1, cb)
 }
 
 create_buffer :: proc (size : vk.DeviceSize, usage : vk.BufferUsageFlags,
 					   properties : vk.MemoryPropertyFlags, buffer : ^vk.Buffer,
 					   buffer_memory  : ^vk.DeviceMemory,
-					   using renderer : ^RENDERER_CONTEXT) {
+					   renderer : ^RENDERER_CONTEXT) {
 	// create staging buffer
 	buffer_info := vk.BufferCreateInfo {
 		sType				  = .BUFFER_CREATE_INFO,
@@ -954,14 +951,14 @@ create_buffer :: proc (size : vk.DeviceSize, usage : vk.BufferUsageFlags,
 		pQueueFamilyIndices	  = nil,
 	}
 
-	if res:= fn.CreateBuffer(device, &buffer_info, nil, buffer);
+	if res:= renderer.fn.CreateBuffer(renderer.device, &buffer_info, nil, buffer);
 	res != .SUCCESS{
 		log.error("Failed to create buffer of size", size)
 	}
 
 	// always query for memory requirements
 	mem_requirements : vk.MemoryRequirements
-	fn.GetBufferMemoryRequirements(device, buffer^, &mem_requirements)
+	renderer.fn.GetBufferMemoryRequirements(renderer.device, buffer^, &mem_requirements)
 
 	// TODO: verify this
 	mem_type := find_memory_type(mem_requirements.memoryTypeBits,
@@ -977,15 +974,15 @@ create_buffer :: proc (size : vk.DeviceSize, usage : vk.BufferUsageFlags,
 		memoryTypeIndex = mem_type,
 	}
 
-	if res:= fn.AllocateMemory(device, &alloc_info, nil, buffer_memory);
+	if res:= renderer.fn.AllocateMemory(renderer.device, &alloc_info, nil, buffer_memory);
 	res != .SUCCESS do log.error("Failed to alloate buffer memory")
 
-	fn.BindBufferMemory(device, buffer^, buffer_memory^, 0)
+	renderer.fn.BindBufferMemory(renderer.device, buffer^, buffer_memory^, 0)
 }
 
-find_memory_type :: proc (type_filter : u32, properties : vk.MemoryPropertyFlags, using renderer : ^RENDERER_CONTEXT) -> u32 {
+find_memory_type :: proc (type_filter : u32, properties : vk.MemoryPropertyFlags, renderer : ^RENDERER_CONTEXT) -> u32 {
 	type_bits := type_filter
-	for type, index in gpu_memory_properties.memoryTypes {
+	for type, index in renderer.gpu_memory_properties.memoryTypes {
 		if (type_bits & 1) == 1 && (type.propertyFlags & properties) == properties {
 			return u32(index)
 		}
@@ -1013,7 +1010,7 @@ create_shader_module :: proc (code : []byte, renderer : ^RENDERER_CONTEXT) -> vk
 	return shader_module
 }
 
-create_graphics_pipeline :: proc (using renderer : ^RENDERER_CONTEXT, width, height : u32) {
+create_graphics_pipeline :: proc (renderer : ^RENDERER_CONTEXT, width, height : u32) {
 	vertex_shader_code := #load("vulkan_vertex_shader.vert", []byte)
 	fragment_shader_code := #load("vulkan_pixel_shader.frag", []byte)
 
@@ -1170,8 +1167,8 @@ create_graphics_pipeline :: proc (using renderer : ^RENDERER_CONTEXT, width, hei
 		pBindings	 = &descriptor_bindings[0],
 	}
 
-	if res:=fn.CreateDescriptorSetLayout(device, &descirptor_set_layout_info,
-										 nil, &descriptor_set_layout);
+	if res:= renderer.fn.CreateDescriptorSetLayout(renderer.device, &descirptor_set_layout_info,
+												   nil, &renderer.descriptor_set_layout);
 	res != .SUCCESS do log.error("Failed to create descriptor set layout!!")
 
 	pipeline_layout_create_info: vk.PipelineLayoutCreateInfo = {
@@ -1179,13 +1176,13 @@ create_graphics_pipeline :: proc (using renderer : ^RENDERER_CONTEXT, width, hei
 		pNext				   = nil,
 		flags				   = nil,
 		setLayoutCount		   = 1,
-		pSetLayouts			   = &descriptor_set_layout,
+		pSetLayouts			   = &renderer.descriptor_set_layout,
 		pushConstantRangeCount = 1,
 		pPushConstantRanges	   = &push_constant_range,
 	}
 
-	if res := fn.CreatePipelineLayout(device, &pipeline_layout_create_info,
-									  nil, &pipeline_layout);
+	if res := renderer.fn.CreatePipelineLayout(renderer.device, &pipeline_layout_create_info,
+											   nil, &renderer.pipeline_layout);
 	res !=.SUCCESS do log.warn("Failed to creating pipeline layout")
 	else do log.info("Created pipeline layout!")
 
@@ -1205,28 +1202,30 @@ create_graphics_pipeline :: proc (using renderer : ^RENDERER_CONTEXT, width, hei
 		pDepthStencilState = nil,
 		pColorBlendState = &color_blend_state,
 		pDynamicState = &dynamic_state,
-		layout = pipeline_layout,
-		renderPass = render_pass,
+		layout = renderer.pipeline_layout,
+		renderPass = renderer.render_pass,
 		subpass = 0,
 		basePipelineHandle = {},
 		basePipelineIndex = 0,
 	}
 
-	if res := fn.CreateGraphicsPipelines(device, 0, 1, &graphics_pipeline_info,
-										 nil, &graphics_pipeline);
+	if res := renderer.fn.CreateGraphicsPipelines(renderer.device, 0, 1,
+												  &graphics_pipeline_info,
+												  nil, &renderer.graphics_pipeline);
 	res != .SUCCESS do log.warn("Failed to CREATE graphics pipeline")
 	else do log.info("Created graphics pipeline")
 }
 
 
-create_image_views :: proc (using renderer : ^RENDERER_CONTEXT) {
-	for image, i in &images {
-		image_views[i] = create_image_view(image, surface_format, renderer)
+create_image_views :: proc (renderer : ^RENDERER_CONTEXT) {
+	for image, i in &renderer.images {
+		renderer.image_views[i] = create_image_view(image, renderer.surface_format,
+													renderer)
 	}
 }
 
 create_image_view :: proc (image : vk.Image, format : vk.Format,
-						   using renderer : ^RENDERER_CONTEXT) -> vk.ImageView
+						   renderer : ^RENDERER_CONTEXT) -> vk.ImageView
 {
 	view_info := vk.ImageViewCreateInfo {
 		sType			= .IMAGE_VIEW_CREATE_INFO,
@@ -1240,21 +1239,21 @@ create_image_view :: proc (image : vk.Image, format : vk.Format,
 	}
 
 	image_view : vk.ImageView
-	if res:= fn.CreateImageView(device, &view_info, nil, &image_view);
+	if res:= renderer.fn.CreateImageView(renderer.device, &view_info, nil, &image_view);
 	res != .SUCCESS do log.error("Failed to create image view")
 
 	return image_view
 }
 
-create_frame_buffers :: proc (using renderer : ^RENDERER_CONTEXT, width,height : u32)
+create_frame_buffers :: proc (renderer : ^RENDERER_CONTEXT, width,height : u32)
 {
-	for image_view, index in image_views {
+	for image_view, index in renderer.image_views {
 		attachments := [?]vk.ImageView{image_view}
 		create_info : vk.FramebufferCreateInfo = {
 			sType = .FRAMEBUFFER_CREATE_INFO,
 			pNext = nil,
 			flags = nil,
-			renderPass = render_pass,
+			renderPass = renderer.render_pass,
 			attachmentCount = 1,
 			pAttachments	= &attachments[0],
 			width			= width,
@@ -1262,18 +1261,18 @@ create_frame_buffers :: proc (using renderer : ^RENDERER_CONTEXT, width,height :
 			layers			= 1,
 		}
 
-		if res := fn.CreateFramebuffer(device,&create_info,nil,
-									   &frame_buffers[index]);
+		if res := renderer.fn.CreateFramebuffer(renderer.device,&create_info,nil,
+												&renderer.frame_buffers[index]);
 		res != .SUCCESS do log.warn("Failed to create frame buffer", index)
 		else do log.info("Created Frame buffer", index)
 	}
 }
 
-create_renderpass :: proc(using renderer : ^RENDERER_CONTEXT) {
+create_renderpass :: proc(renderer : ^RENDERER_CONTEXT) {
 
 	color_attachment: vk.AttachmentDescription = {
 		flags = nil,
-		format = surface_format,
+		format = renderer.surface_format,
 		samples = {._1},
 		loadOp = .CLEAR,
 		storeOp = .STORE,
@@ -1327,26 +1326,27 @@ create_renderpass :: proc(using renderer : ^RENDERER_CONTEXT) {
 		pDependencies	= &dependency,
 	}
 
-	if res := fn.CreateRenderPass(device, &render_pass_create_info, nil, &render_pass);
+	if res := renderer.fn.CreateRenderPass(renderer.device, &render_pass_create_info, nil,
+										   &renderer.render_pass);
 	res != .SUCCESS do log.error("Failed to create render pass")
 	else do log.info("Created render pass")
 }
 
-init_swapchain_properties :: proc(renderer : ^RENDERER_CONTEXT) {
-	using renderer
+init_swapchain_properties :: proc(r : ^RENDERER_CONTEXT) {
+
 	surface_caps : vk.SurfaceCapabilitiesKHR
-	fn.GetPhysicalDeviceSurfaceCapabilitiesKHR(gpu, surface, &surface_caps)
+	r.fn.GetPhysicalDeviceSurfaceCapabilitiesKHR(r.gpu, r.surface, &surface_caps)
 	assert(surface_caps.supportedCompositeAlpha & {.OPAQUE} != nil,
 		   "Supported surface caps not found")
 
 	supported : b32
-	fn.GetPhysicalDeviceSurfaceSupportKHR(gpu, 0, surface, &supported)
+	r.fn.GetPhysicalDeviceSurfaceSupportKHR(r.gpu, 0, r.surface, &supported)
 	assert(bool(supported), "Supported GPU surface not found")
 
 	count : u32
-	fn.GetPhysicalDeviceSurfacePresentModesKHR(gpu, surface, &count, nil)
+	r.fn.GetPhysicalDeviceSurfacePresentModesKHR(r.gpu, r.surface, &count, nil)
 	present_modes := make([]vk.PresentModeKHR, count, context.temp_allocator)
-	fn.GetPhysicalDeviceSurfacePresentModesKHR(gpu, surface, &count, &present_modes[0])
+	r.fn.GetPhysicalDeviceSurfacePresentModesKHR(r.gpu, r.surface, &count, &present_modes[0])
 
 	preferred_present_mode : vk.PresentModeKHR = .IMMEDIATE
 	for present_mode in present_modes {
@@ -1358,9 +1358,10 @@ init_swapchain_properties :: proc(renderer : ^RENDERER_CONTEXT) {
 
 	min_image_count:u32 = 2
 	if min_image_count < surface_caps.minImageCount {
-		if surface_caps.minImageCount > 5 do log.error \
-		("Min image for swapchain creation is too large :",
-		 surface_caps.minImageCount)
+		if surface_caps.minImageCount > 5 {
+			log.error("Min image for swapchain creation is too large :",
+					  surface_caps.minImageCount)
+		}
 		min_image_count = surface_caps.minImageCount
 	}
 
@@ -1369,23 +1370,24 @@ init_swapchain_properties :: proc(renderer : ^RENDERER_CONTEXT) {
 			min_image_count = surface_caps.maxImageCount
 		}
 
-	images_count = min_image_count
+	r.images_count = min_image_count
 }
 
-create_swapchain :: proc(app : ^MY_APPLICATION) {
-	using app.renderer
+create_swapchain :: proc(app : ^my_application) {
 
-	old_swapchain := swapchain
+	old_swapchain := app.renderer.swapchain
+	fn, r := &app.renderer.fn, &app.renderer
 
 	surface_capabilities : vk.SurfaceCapabilitiesKHR
-	fn.GetPhysicalDeviceSurfaceCapabilitiesKHR(gpu, surface, &surface_capabilities)
+	fn.GetPhysicalDeviceSurfaceCapabilitiesKHR(r.gpu, r.surface,
+											   &surface_capabilities)
 
 	// TODO: validate present mode
-	present_mode = .FIFO
+	r.present_mode = .FIFO
 
-	images_count = 3
-	if images_count < surface_capabilities.minImageCount {
-		images_count = surface_capabilities.minImageCount
+	r.images_count = 3
+	if r.images_count < surface_capabilities.minImageCount {
+		r.images_count = surface_capabilities.minImageCount
 	}
 	extent : vk.Extent2D
 	if surface_capabilities.currentExtent.width == 0xFFFFFFFF {
@@ -1421,8 +1423,8 @@ create_swapchain :: proc(app : ^MY_APPLICATION) {
 		sType					= .SWAPCHAIN_CREATE_INFO_KHR,
 		pNext					= nil,
 		flags					= nil,
-		surface					= surface,
-		minImageCount			= images_count,
+		surface					= r.surface,
+		minImageCount			= r.images_count,
 		imageFormat				= .B8G8R8A8_SRGB,
 		imageColorSpace			= .SRGB_NONLINEAR,
 		imageExtent				= extent,
@@ -1438,66 +1440,72 @@ create_swapchain :: proc(app : ^MY_APPLICATION) {
 		oldSwapchain			= old_swapchain,
 	}
 
-	if res := fn.CreateSwapchainKHR(device, &create_info, nil, &swapchain);
-	res != .SUCCESS {
-		log.error("Failed to create swapchain")
-	} else {
-		log.info("Created swapchain")
-	}
+	if res := fn.CreateSwapchainKHR(r.device, &create_info, nil, &r.swapchain);
+	res != .SUCCESS do log.error("Failed to create swapchain")
+	else do log.info("Created swapchain")
 
-	if old_swapchain != {} do fn.DestroySwapchainKHR(device, old_swapchain, nil)
+	if old_swapchain != {} do fn.DestroySwapchainKHR(r.device, old_swapchain, nil)
 
-	fn.GetSwapchainImagesKHR(device, swapchain,
-							 &images_count,nil )
+	fn.GetSwapchainImagesKHR(r.device, r.swapchain,
+							 &r.images_count,nil )
 
-	images = make([]vk.Image, images_count, context.allocator)
+	r.images = make([]vk.Image, r.images_count, context.allocator)
 
-	fn.GetSwapchainImagesKHR(device,swapchain,
-							 &images_count,&images[0])
+	fn.GetSwapchainImagesKHR(r.device,r.swapchain,
+							 &r.images_count, &r.images[0])
 }
 
-create_command_pool :: proc(using renderer : ^RENDERER_CONTEXT) {
+create_command_pool :: proc(renderer : ^RENDERER_CONTEXT) {
 
 	create_info : vk.CommandPoolCreateInfo = {
 		sType			 = .COMMAND_POOL_CREATE_INFO,
 		pNext			 = nil,
 		flags			 = {.RESET_COMMAND_BUFFER},
-		queueFamilyIndex = u32(queue_indices[.GRAPHICS])
+		queueFamilyIndex = u32(renderer.queue_indices[.GRAPHICS])
 	}
 
-	if res := fn.CreateCommandPool(device, &create_info, nil, &command_pool);
+	if res := renderer.fn.CreateCommandPool(renderer.device, &create_info,
+											nil, &renderer.command_pool);
 	res != .SUCCESS do log.error("Failed to create command pool", res)
 	else do log.info("created command pool")
 }
 
-create_syncs :: proc(using renderer : ^RENDERER_CONTEXT) {
-	fence_info : vk.FenceCreateInfo = { sType = .FENCE_CREATE_INFO,
-										flags = {.SIGNALED} }
+create_syncs :: proc(renderer : ^RENDERER_CONTEXT) {
+	fence_info : vk.FenceCreateInfo = {
+		sType = .FENCE_CREATE_INFO,
+		flags = {.SIGNALED}
+	}
 
-	semaphore_info: vk.SemaphoreCreateInfo = { sType = .SEMAPHORE_CREATE_INFO }
+	semaphore_info:= vk.SemaphoreCreateInfo { sType = .SEMAPHORE_CREATE_INFO }
 
 	for i in 0 ..<MAX_FRAMES_IN_FLIGHT {
-		if err:=fn.CreateFence(device,&fence_info,nil,&in_flight_fence[i]);
+		if err:=renderer.fn.CreateFence(renderer.device,&fence_info,nil,
+										&renderer.in_flight_fence[i]);
 		err != .SUCCESS do log.error("Failed to create fence", i)
 		else do log.info("Created fence",i)
 
-		if err:=fn.CreateSemaphore(device, &semaphore_info, nil,&image_available[i]);
+		if err:=renderer.fn.CreateSemaphore(renderer.device, &semaphore_info,
+											nil,&renderer.image_available[i]);
 		err != .SUCCESS do log.error("Failed to create image available semaphore", i)
 		else do log.info("Created image available semaphore",i)
 
-		if err:=fn.CreateSemaphore(device, &semaphore_info, nil,&render_finished[i]);
+		if err:=renderer.fn.CreateSemaphore(renderer.device, &semaphore_info,
+											nil,&renderer.render_finished[i]);
 		err != .SUCCESS do log.error("Failed to create render finished semaphore", i)
 		else do log.info("Created render finished semaphore",i)
 	}
 }
 
-choose_surface_format :: proc(using renderer : ^RENDERER_CONTEXT) -> vk.Format {
+choose_surface_format :: proc(renderer : ^RENDERER_CONTEXT) -> vk.Format {
 	num_formats : u32
-	fn.GetPhysicalDeviceSurfaceFormatsKHR(gpu, surface, &num_formats, nil)
+	renderer.fn.GetPhysicalDeviceSurfaceFormatsKHR(renderer.gpu,
+												   renderer.surface, &num_formats, nil)
 	assert(num_formats > 0, "No surface formats available")
 
 	formats := make([]vk.SurfaceFormatKHR, num_formats, context.temp_allocator)
-	fn.GetPhysicalDeviceSurfaceFormatsKHR(gpu, surface, &num_formats, raw_data(formats))
+	renderer.fn.GetPhysicalDeviceSurfaceFormatsKHR(renderer.gpu,
+												   renderer.surface,
+												   &num_formats, raw_data(formats))
 
 	when ODIN_DEBUG {
 		log.info("Found", num_formats, "surface formats")
@@ -1515,12 +1523,12 @@ choose_surface_format :: proc(using renderer : ^RENDERER_CONTEXT) -> vk.Format {
 	return nil
 }
 
-create_device :: proc(using renderer : ^RENDERER_CONTEXT) {
+create_device :: proc(renderer : ^RENDERER_CONTEXT) {
 	find_queue_families(renderer)
 	unique_indices : map[int]b8
 	defer delete(unique_indices)
 
-	for i in queue_indices do unique_indices[i] = true
+	for i in renderer.queue_indices do unique_indices[i] = true
 
 	queue_priority : f32 = 1.0
 
@@ -1534,7 +1542,7 @@ create_device :: proc(using renderer : ^RENDERER_CONTEXT) {
 	}
 
 	device_features: vk.PhysicalDeviceFeatures
-	fn.GetPhysicalDeviceFeatures(gpu, &device_features)
+	renderer.fn.GetPhysicalDeviceFeatures(renderer.gpu, &device_features)
 	device_features.samplerAnisotropy = true
 
 	device_extensions := [1]cstring{"VK_KHR_swapchain"}
@@ -1552,44 +1560,40 @@ create_device :: proc(using renderer : ^RENDERER_CONTEXT) {
 		pEnabledFeatures		= &device_features,
 	}
 
-	if fn.CreateDevice(gpu, &create_info, nil, &device) != .SUCCESS {
+	if res := renderer.fn.CreateDevice(renderer.gpu, &create_info, nil,&renderer.device);
+	res != .SUCCESS {
 		log.error("Failed to create logical device")
 		return
 	} else do log.info("Created a logical device")
 }
 
-find_queue_families :: proc(using renderer : ^RENDERER_CONTEXT){
+find_queue_families :: proc(renderer : ^RENDERER_CONTEXT){
 	queue_count : u32
-	for &i in &queue_indices {
-		i = -1
-	}
+	for &i in &renderer.queue_indices do i = -1
 
-	fn.GetPhysicalDeviceQueueFamilyProperties(gpu, &queue_count, nil)
+	renderer.fn.GetPhysicalDeviceQueueFamilyProperties(renderer.gpu, &queue_count, nil)
 	available_queues := make([]vk.QueueFamilyProperties,
 							 queue_count, context.temp_allocator)
 
-	fn.GetPhysicalDeviceQueueFamilyProperties(gpu, &queue_count, raw_data(available_queues))
+	renderer.fn.GetPhysicalDeviceQueueFamilyProperties(renderer.gpu, &queue_count,
+													   raw_data(available_queues))
 
 	for v, i in available_queues {
-		if .GRAPHICS in v.queueFlags && queue_indices[.GRAPHICS] == -1 {
-			queue_indices[.GRAPHICS] = i
+		if .GRAPHICS in v.queueFlags && renderer.queue_indices[.GRAPHICS] == -1 {
+			renderer.queue_indices[.GRAPHICS] = i
 		}
 
 		present_support: b32
-		fn.GetPhysicalDeviceSurfaceSupportKHR (
-			gpu,
-			u32(i),
-			surface,
-				&present_support,
-		)
-		if present_support && queue_indices[.PRESENT] == -1 {
-			queue_indices[.PRESENT] = i
+		renderer.fn.GetPhysicalDeviceSurfaceSupportKHR (renderer.gpu, u32(i),
+														renderer.surface, &present_support)
+		if present_support && renderer.queue_indices[.PRESENT] == -1 {
+			renderer.queue_indices[.PRESENT] = i
 		}
-		for family in queue_indices do if family == -1 do continue
+		for family in renderer.queue_indices do if family == -1 do continue
 		break
 	}
 
-	for i, j in queue_indices do log.info(j, "value is : ", i)
+	for i, j in renderer.queue_indices do log.info(j, "value is : ", i)
 }
 
 create_surface :: proc (renderer : ^RENDERER_CONTEXT, display : ^vk.wl_display, surface : ^vk.wl_surface) {
@@ -1631,7 +1635,7 @@ pick_gpu :: proc (renderer : ^RENDERER_CONTEXT){
 	}
 }
 
-create_instance :: proc (using renderer : ^RENDERER_CONTEXT){
+create_instance :: proc (renderer : ^RENDERER_CONTEXT){
 	extensions_count, layers_count : u32
 
 	required_extensions := [2]cstring{"VK_KHR_surface", "VK_KHR_wayland_surface"}
@@ -1650,7 +1654,7 @@ create_instance :: proc (using renderer : ^RENDERER_CONTEXT){
 	create_info.pApplicationInfo = &app_info
 
 	log.info("enumerating insatnce extension properties")
-	fn.EnumerateInstanceExtensionProperties(nil, &extensions_count, nil)
+	renderer.fn.EnumerateInstanceExtensionProperties(nil, &extensions_count, nil)
 	when ODIN_DEBUG {
 		if extensions_count > 0 {
 			log.info("Found", extensions_count, "extensions!")
@@ -1665,7 +1669,8 @@ create_instance :: proc (using renderer : ^RENDERER_CONTEXT){
 	// is freed at once after initialization is done
 	available_extensions := make([]vk.ExtensionProperties, extensions_count, context.temp_allocator)
 
-	fn.EnumerateInstanceExtensionProperties(nil, &extensions_count, raw_data(available_extensions))
+	renderer.fn.EnumerateInstanceExtensionProperties(nil, &extensions_count,
+													 raw_data(available_extensions))
 
 	when ODIN_DEBUG {
 		log.info("Available", extensions_count, "extensions are:")
@@ -1733,12 +1738,10 @@ create_instance :: proc (using renderer : ^RENDERER_CONTEXT){
 		}
 	}
 
-	if fn.CreateInstance(&create_info, nil, &instance) != .SUCCESS {
+	if renderer.fn.CreateInstance(&create_info, nil, &renderer.instance) != .SUCCESS {
 		log.error("Failed to create instance")
 		return
-	} else {
-		log.info("Instance created")
-	}
+	} else do log.info("Instance created")
 }
 
 app_handle_keymap :: proc "c" (data : rawptr, wl_keyboard : ^client.wl_keyboard, format : u32, fd : i32, size : u32) {}
@@ -1748,16 +1751,15 @@ app_handle_enter :: proc "c" (data : rawptr, wl_keyboard : ^client.wl_keyboard, 
 app_handle_leave :: proc "c" (data : rawptr, wl_keyboard : ^client.wl_keyboard, serial : u32, surfacesurface : ^client.wl_surface) {}
 
 app_handle_key :: proc "c" (data : rawptr, wl_keyboard : ^client.wl_keyboard, serial : u32, time : u32, key : u32, state : u32) {
-
-	app := cast(^MY_APPLICATION)data
+	// app := cast(^my_application)data
 	// if state == u32(client.WAYLAND_KEYBOARD_KEY_STATE.PRESSED) do return
 	// if state == u32(client.WAYLAND_KEYBOARD_KEY_STATE.PRESSED) {
-	// 	if key == 1 /* KEY_ESC */ {
-	// 		context = runtime.default_context()
-	// 		fmt.println("escape pressed")
-	// 		update_window(cast(^MY_APPLICATION)data)
-	// 		// app.running = false
-	// 	}
+	//	if key == 1 /* KEY_ESC */ {
+	//		context = runtime.default_context()
+	//		fmt.println("escape pressed")
+	//		update_window(cast(^MY_APPLICATION)data)
+	//		// app.running = false
+	//	}
 	// }
 }
 
@@ -1774,7 +1776,7 @@ app_keyboard_listener := client.wl_keyboard_listener {
 }
 
 app_xdg_toplevel_configure :: proc "c" (data : rawptr, xdg_toplevel : ^client.xdg_toplevel, width : i32, height : i32, states : ^client.Array){
-	app := cast(^MY_APPLICATION)data
+	app := cast(^my_application)data
 
 	if width > 0 {
 		app.width = u32(width)
@@ -1786,12 +1788,12 @@ app_xdg_toplevel_configure :: proc "c" (data : rawptr, xdg_toplevel : ^client.xd
 }
 
 app_xdg_close :: proc "c" (data : rawptr, xdg_toplevel : ^client.xdg_toplevel){
-	app := cast(^MY_APPLICATION)data
+	app := cast(^my_application)data
 	app.running = false
 }
 
 app_xdg_surface_configure :: proc "c" (data : rawptr, xdg_surface : ^client.xdg_surface, serial : u32){
-	app := cast(^MY_APPLICATION)data
+	app := cast(^my_application)data
 
 	app.xdg.surface->ack_configure(serial)
 
@@ -1811,7 +1813,7 @@ app_registry_listener : client.wl_registry_listener =
 	{ app_registry_global, app_registry_global_remove }
 
 app_registry_global :: proc "c" (data : rawptr, _registry : ^client.wl_registry, name : u32, interface_name : cstring, version : u32) {
-	app := cast(^MY_APPLICATION)data
+	app := cast(^my_application)data
 
 	if interface_name == app.wl.compositor.interface.name {
 		min_version := version < 4 ? version : 4
@@ -1828,7 +1830,7 @@ app_registry_global :: proc "c" (data : rawptr, _registry : ^client.wl_registry,
 }
 
 app_seat_handle_capabilities :: proc "c" (data : rawptr, wl_seat : ^client.wl_seat, capabilities : u32){
-	app := cast(^MY_APPLICATION)data
+	app := cast(^my_application)data
 
 	if capabilities & u32(client.WAYLAND_SEAT_CAPABILITY.KEYBOARD) > 0 &&
 		app.wl.keyboard.type == nil {
@@ -1848,7 +1850,8 @@ app_seat_listener := client.wl_seat_listener {
 	app_seat_handle_capabilities, app_seat_name
 }
 
-app_registry_global_remove :: proc "c" (data : rawptr, wl_registry : ^client.wl_registry, name : u32) {}
+app_registry_global_remove :: proc "c" (data : rawptr, wl_registry : ^client.wl_registry,
+										name : u32) {}
 
 app_xdg_wm_base_listener : client.xdg_wm_base_listener = { app_ping }
 
@@ -1856,7 +1859,7 @@ app_ping :: proc "c" (data : rawptr, xdg_wm_base : ^client.xdg_wm_base, serial :
 	client.xdg_wm_base_pong(xdg_wm_base, serial)
 }
 
-font_draw :: proc (x,y : i32, text : string, app : ^MY_APPLICATION) {
+font_draw :: proc (x,y : i32, text : string, app : ^my_application) {
 	offset := 1
 	// x_offset, y_offset : i32 = i32(x), i32(y)
 	x_offset := x

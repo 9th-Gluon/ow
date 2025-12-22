@@ -1,0 +1,28 @@
+* Client
+
+These bindings provide two different kinds of APIs. 
+1. The usual C style API present within the files that have a suffix ~_protocol.odin~ appended to the protocol name. Code writting using this API will look very similar to wayland client side code written in C.
+2. The other encapsulates all of the protocol's interfaces and those interface's events, listeners and get-setters into its own struct. The reason behind this is to provide an API that is more closer to Wayland's design in nature while making use of Odin language's features for writing more ergonomic code.
+=NOTE: Because of how Wayland expects its Client API to be loaded from the shared object file, C style API is not seamless at the moment for the Wayland protocol only.=
+
+So with ususal C style what is
+#+BEGIN_SRC [odin]
+display : ^wl_display
+// after connecting display
+registry := wl_display_get_registry(display)
+#+END_SRC
+becomes
+#+BEGIN_SRC [odin]
+// this protocol struct holds all interfaces along with their listener and events.
+wl : wayland_protocol 
+
+init_wayland(&wl)
+// after connecting display
+wl.display->get_registry()
+#+END_SRC
+
+This library was designed to be modular with minimal allocations so when a protocol is needed, the user is expected to create the protocol type with their desired memory allocation strategy and the call appropriate init() upon it. The user can free that allocation later if they wish to.
+
+The bindings aim to keep allocations to a minimum while also avoiding global declarations for everything. There is one global ~Client~ struct defined that loads and stores the proxy and utilities functions after loading ~libwayland-client.so~, upon calling ~init()~. It also holds pointers to each protcol that the user will use from then on(this is done to avoid seg-faults that might happen when one protocol calls another protocol), getting assigned when the respective protocol's init is called.
+
+To fetch the interfaces information of a protocol, its appropriate ~init_<protocol_name>()~ needs to be called. This will populate the interfaces of the protocol with necessary information. Only the Wayland protocol interfaces are fetched from the shared object file while all the interface information for all the other protocols is generated from the xml files and loaded when they are initialized.

@@ -11,6 +11,7 @@ import "base:runtime"
 
 import client "../bindings/client"
 
+@(private="file")
 my_application :: struct {
 	wl : client.wayland_protocol,
 	xdg : client.xdg_shell_protocol,
@@ -30,6 +31,7 @@ my_application :: struct {
 	needs_update	: bool
 }
 
+@(private="file")
 Buffer :: struct {
 	buffer		: ^client.wl_buffer,
 	data		: rawptr,
@@ -43,7 +45,7 @@ main :: proc () {
 
 	wl := &app.wl
 	xdg := &app.xdg
-	
+
 	// setup application state
 	client.init()
 	client.init_wayland(wl)
@@ -100,18 +102,20 @@ main :: proc () {
 	}
 
 	strings.builder_destroy(&app.str_builder)
-	
+
 	app.wl.compositor->destroy()
 	app.xdg.wm_base->destroy()
-	
+
 	wl.display->disconnect()
 	wl.display->flush()
 }
 
+@(private="file")
 app_toplevel_listener : client.xdg_toplevel_listener = {
 	app_xdg_toplevel_configure, app_xdg_close, nil, nil
 }
 
+@(private="file")
 app_xdg_toplevel_configure :: proc "c" (data : rawptr, xdg_toplevel : ^client.xdg_toplevel, width : i32, height : i32, states : ^client.Array){
 	app := cast(^my_application)data
 
@@ -146,11 +150,13 @@ app_xdg_toplevel_configure :: proc "c" (data : rawptr, xdg_toplevel : ^client.xd
 	app.needs_update = true
 }
 
+@(private="file")
 app_xdg_close :: proc "c" (data : rawptr, xdg_toplevel : ^client.xdg_toplevel){
 	app := cast(^my_application)data
 	app.running = false
 }
 
+@(private="file")
 app_xdg_surface_configure :: proc "c" (data : rawptr, xdg_surface : ^client.xdg_surface, serial : u32){
 	app := cast(^my_application)data
 
@@ -162,6 +168,7 @@ app_xdg_surface_configure :: proc "c" (data : rawptr, xdg_surface : ^client.xdg_
 	}
 }
 
+@(private="file")
 draw :: proc "c" (data : rawptr, callback : ^client.wl_callback, time : u32) {
 	app := cast(^my_application)data
 
@@ -170,7 +177,7 @@ draw :: proc "c" (data : rawptr, callback : ^client.wl_callback, time : u32) {
 	size := stride * app.height
 
 	// posix.printf("width : %d, height : %d\n", app.width, app.height)
-	
+
 	// destroy buffer
 	for &buffer, i in app.buffers {
 		if !buffer.busy && (buffer.width != app.width ||
@@ -274,15 +281,19 @@ draw :: proc "c" (data : rawptr, callback : ^client.wl_callback, time : u32) {
 	b.busy = true
 }
 
+@(private="file")
 frame_listener : client.wl_callback_listener = { draw }
 
+@(private="file")
 app_buffer_release :: proc "c" (data : rawptr, wl_buffer : ^client.wl_buffer){
 	b := cast(^Buffer)data
 	b.busy = false
 }
 
+@(private="file")
 app_buffer_listener : client.wl_buffer_listener = { app_buffer_release }
 
+@(private="file")
 app_registry_global :: proc "c" (data : rawptr, _registry : ^client.wl_registry, name : u32, interface : cstring, version : u32) {
 	app := cast(^my_application)data
 
@@ -302,10 +313,14 @@ app_registry_global :: proc "c" (data : rawptr, _registry : ^client.wl_registry,
 		app.xdg.wm_base->add_listener(&app_xdg_wm_base_listener, app)
 	}
 }
+
+@(private="file")
 app_xdg_wm_base_listener : client.xdg_wm_base_listener = { app_ping }
 
+@(private="file")
 app_ping :: proc "c" (data : rawptr, xdg_wm_base : ^client.xdg_wm_base, serial : u32){
 	client.xdg_wm_base_pong(xdg_wm_base, serial)
 }
 
+@(private="file")
 app_registry_global_remove :: proc "c" (data : rawptr, wl_registry : ^client.wl_registry, name : u32) {}
